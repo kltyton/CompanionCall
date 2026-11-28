@@ -15,7 +15,7 @@ description = "${mod_description}"
 [[dependencies.${mod_id}]]
 modId = "kltytonui"
 type = "required"
-versionRange = "[${kui_version},)"
+versionRange = "[${kui_min_version},)"
 ordering = "AFTER"
 side = "BOTH"
 

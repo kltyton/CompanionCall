@@ -8,6 +8,7 @@ def projectRoot = file('../..')
 def kuiMinecraft = minecraft_version.startsWith('26.1') ? '26.1' : minecraft_version
 def kuiTarget = "${loader}-${kuiMinecraft}"
 def kuiVersion = kui_version.toString()
+def kuiMinimum = kui_min_version.toString()
 def kuiModule = "io.github.kltyton.kltytonui:KltytonUI-${kuiTarget}:${kuiVersion}"
 def extrasVersion = '0.4.1'
 def refmapName = "${mod_id}.refmap.json"
@@ -55,7 +56,7 @@ if (loader == 'fabric') {
 } else {
     dependencies {
         jarJar(kui) {
-            version { strictly "[${kuiVersion},)"; prefer kuiVersion }
+            version { strictly "[${kuiMinimum},)"; prefer kuiVersion }
         }
     }
     if (loader == 'forge') {

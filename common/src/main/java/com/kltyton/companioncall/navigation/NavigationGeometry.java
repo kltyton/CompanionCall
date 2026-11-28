@@ -215,14 +215,12 @@ final class NavigationGeometry {
         return profile.primaryMode();
     }
 
-    boolean canMoveDirectlyTo(NavigationProfile profile, Vec3 target) {
+    TravelMode directTargetMode(NavigationProfile profile, Vec3 target) {
         if (target == null || !Double.isFinite(target.x) || !Double.isFinite(target.y)
-                || !Double.isFinite(target.z)) return false;
+                || !Double.isFinite(target.z)) return null;
         world.beginStep();
-        Resolution resolution = resolveGoal(profile, target);
-        if (resolution.status != CollisionWorld.Tri.CLEAR || resolution.point == null
-                || resolution.mode == null) return false;
-        return canMoveDirectlyToResolved(profile, resolution.point, resolution.mode);
+        TravelMode mode = exactTargetMode(profile, target);
+        return mode != null && canMoveDirectlyToResolved(profile, target, mode) ? mode : null;
     }
 
     boolean canMoveDirectlyToResolved(NavigationProfile profile, Vec3 target,

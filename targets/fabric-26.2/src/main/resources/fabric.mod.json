@@ -15,7 +15,7 @@
   "depends": {
     "fabric-api": "*",
     "forgeconfigapiport": "*",
-    "kltytonui": ">=${kui_version}",
+    "kltytonui": ">=${kui_min_version}",
     "fabricloader": "${loader_version_range}",
     "minecraft": "=${minecraft_version}",
     "java": ">=${java_version}"

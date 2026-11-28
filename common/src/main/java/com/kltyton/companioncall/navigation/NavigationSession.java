@@ -388,15 +388,19 @@ public final class NavigationSession {
      */
     public boolean canMoveDirectlyTo(Vec3 target) {
         requireServerThread();
-        if (closed || target == null) return false;
-        if (!entity.isAlive() || entity.isRemoved()) return false;
+        return directTargetMode(target) != null;
+    }
+
+    private TravelMode directTargetMode(Vec3 target) {
+        if (closed || target == null) return null;
+        if (!entity.isAlive() || entity.isRemoved()) return null;
         if (entity.level() != level || !entity.level().dimension().equals(level.dimension())) {
-            return false;
+            return null;
         }
-        if (!Objects.equals(ownerOf(entity), owner)) return false;
+        if (!Objects.equals(ownerOf(entity), owner)) return null;
         NavigationProfile probe = status == NavigationStatus.IDLE && declaredProfile.modes().size() == 1
                 ? declaredProfile.adaptTo(entity) : profile;
-        return geometry.canMoveDirectlyTo(probe, target);
+        return geometry.directTargetMode(probe, target);
     }
 
     public Vec3 waypoint() {
@@ -500,8 +504,9 @@ public final class NavigationSession {
             if ((rejectedSides & 1 << i) != 0) continue;
             Vec3 candidate = candidates[i];
             double candidateDistance = entity.position().distanceToSqr(candidate);
-            if (geometry.exactTargetMode(profile, candidate) == null) continue;
-            boolean candidateDirect = geometry.canMoveDirectlyTo(profile, candidate);
+            TravelMode candidateMode = geometry.exactTargetMode(profile, candidate);
+            if (candidateMode == null) continue;
+            boolean candidateDirect = geometry.canMoveDirectlyToResolved(profile, candidate, candidateMode);
             if ((candidateDirect && !direct) || (candidateDirect == direct && candidateDistance < distance)) {
                 nearest = candidate;
                 distance = candidateDistance;
@@ -546,28 +551,40 @@ public final class NavigationSession {
         double captureRange = Math.max(pursuit.speed() * 2, relative.lengthSqr() / (2 * pursuit.accelerationLimit()));
         boolean finalLeg = flying() && status == NavigationStatus.MOVING && driver.isFinalFlightLeg(path)
                 && currentTarget.distanceToSqr(path.end()) <= GOAL_CHANGE_TOLERANCE * GOAL_CHANGE_TOLERANCE;
-        boolean finalApproach = (!flying() || status == NavigationStatus.ARRIVED || finalLeg)
-                && position.distanceTo(currentTarget) <= captureRange && canMoveDirectlyTo(currentTarget);
+        TravelMode mode = (!flying() || status == NavigationStatus.ARRIVED || finalLeg)
+                && position.distanceToSqr(currentTarget) <= captureRange * captureRange
+                ? directTargetMode(currentTarget) : null;
+        boolean finalApproach = mode != null;
         if (finalApproach && (requestedGoal == null || requestedGoal.distanceToSqr(currentTarget) > EPS)) request(currentTarget);
         if (partialExhausted && !path.isEmpty()
                 && position.distanceToSqr(path.end()) <= .25) {
             terminate(partialTerminal);
         }
         if (status == NavigationStatus.LIMIT_REACHED || status == NavigationStatus.NO_ROUTE_IN_REGION) return holdPursuit(actor);
-        Vec3 steering = finalApproach ? currentTarget : status == NavigationStatus.ARRIVED && requestedGoal != null
-                && canMoveDirectlyTo(requestedGoal) ? requestedGoal : driver.pursuitWaypoint(this, pursuit.speed());
-        boolean localPrefix = false;
+        Vec3 steering = finalApproach ? currentTarget : null;
+        if (steering == null && status == NavigationStatus.ARRIVED) {
+            mode = directTargetMode(requestedGoal);
+            if (mode != null) {
+                steering = requestedGoal;
+            } else if (targetGoal != null && position.distanceToSqr(targetGoal) > EPS) {
+                mode = directTargetMode(targetGoal);
+                if (mode != null) steering = targetGoal;
+            }
+        }
+        if (steering == null) {
+            steering = driver.pursuitWaypoint(this, pursuit.speed());
+            if (steering != null) mode = driver.movementMode(this);
+        }
         if (!flying() && steering == null && (status == NavigationStatus.SEARCHING || status == NavigationStatus.WAITING_REGION)) {
             steering = pursuitPrefix(pursuit);
-            localPrefix = steering != null;
+            mode = directTargetMode(steering);
         }
-        if (steering == null) return holdPursuit(actor);
-        if (player != null && actor.distanceToSqr(player) <= 9 && canMoveDirectlyTo(currentTarget)
-                && (!sideApproach || finalApproach && RecallArrival.sideReady(actor, player))) BoardingApproach.authorize(actor, player);
+        if (steering == null || mode == null) return holdPursuit(actor);
+        if (player != null && actor.distanceToSqr(player) <= 9
+                && (!sideApproach || finalApproach && RecallArrival.sideReady(actor, player))
+                && (finalApproach || directTargetMode(currentTarget) != null)) BoardingApproach.authorize(actor, player);
         else BoardingApproach.clear(actor);
         Vec3 motion = pursuit.velocityTowardPoint(position, steering, finalApproach);
-        TravelMode mode = flying() ? TravelMode.AIR
-                : localPrefix || finalApproach ? geometry.exactTargetMode(profile, steering) : driver.movementMode(this);
         double cap = Math.min(pursuit.speed(), mode == TravelMode.LAND ? 2.25 : pursuit.speed());
         double distance = position.distanceTo(steering);
         if (!finalApproach) cap = Math.min(cap, distance);
@@ -633,15 +650,14 @@ public final class NavigationSession {
         return false;
     }
 
-    /** Advances only through an already clear local segment while the complete route is pending. */
+    /** Proposes a local step to validate while the complete route is pending. */
     private Vec3 pursuitPrefix(RecallPursuit pursuit) {
         if (requestedGoal == null) return null;
         Vec3 position = entity.position();
         Vec3 direction = requestedGoal.subtract(position);
         double distance = direction.length();
         if (distance <= EPS) return null;
-        Vec3 candidate = position.add(direction.scale(Math.min(distance, pursuit.speed()) / distance));
-        return canMoveDirectlyTo(candidate) ? candidate : null;
+        return position.add(direction.scale(Math.min(distance, pursuit.speed()) / distance));
     }
 
     public boolean drive(Mob mob, double speed) {

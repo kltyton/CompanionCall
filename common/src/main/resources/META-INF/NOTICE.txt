@@ -6,7 +6,7 @@ and kltyton, licensed under MIT. Its license is included in licenses/.
 
 The standalone distribution includes unmodified KltytonUI, licensed under
 LGPL-2.1. Its license is included in licenses/. Corresponding source:
-https://github.com/kltyton/KltytonUI/commit/94200889bc112b6f4c128d241b23b21ad1a4bc42
+https://github.com/kltyton/KltytonUI/commit/8ee98bfb204d895204bc882ad84e6b89b7e3e625
 KltytonUI and its nested libraries retain their own licenses and notices.
 The embedded distribution uses the host's KltytonUI installation.
 
