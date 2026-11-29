@@ -11,7 +11,7 @@ body { background:transparent; user-select:none; }
 }
 .cc-selector {
  position:relative; width:100%; height:100%; box-sizing:border-box;
- background:#00000028; box-shadow:inset 0 -96px 72px -48px #00000044;
+ background:linear-gradient(180deg,#00000024 0%,#00000000 38%,#00000000 70%,#00000060 100%);
 }
 .cc-header { position:absolute; left:0; width:100%; top:10%; display:flex; flex-direction:column; align-items:center; gap:8px; }
 .cc-heading { margin:0; color:var(--cc-ink); font-family:var(--mc-font-title,'Minecraft Ten','Minecraft Seven',sans-serif); font-size:28px; line-height:36px; letter-spacing:3px; }
@@ -56,8 +56,8 @@ companion-preview[data-preview-state="unavailable"] + .cc-model-unavailable { di
 .cc-meter .mc-progress__track { height:8px; box-sizing:border-box; padding:1px; border-width:1px; box-shadow:none; }
 .cc-meter .mc-progress__bar { box-shadow:inset 0 1px #ffffff66; transition:none; }
 .cc-card-sheen {
- position:absolute; top:-10%; left:-45%; width:14%; height:125%; transform:translateX(-180px) rotate(18deg);
- background:#ffffff18; box-shadow:0 0 18px 10px #ffffff10; pointer-events:none;
+ position:absolute; top:-10%; left:-45%; width:32%; height:125%; transform:translateX(-180px) rotate(18deg);
+ background:linear-gradient(90deg,#ffffff00 0%,#ffffff0d 40%,#ffffff1c 52%,#ffffff00 100%); pointer-events:none;
 }
 .cc-pet-card--front .cc-card-sheen { animation:cc-sheen var(--cc-sheen-duration) ease-out 1; }
 .cc-pet-card:hover .cc-card-sheen { animation:cc-sheen-hover var(--cc-sheen-duration) ease-out 1; }
