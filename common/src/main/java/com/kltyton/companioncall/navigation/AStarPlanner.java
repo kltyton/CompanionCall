@@ -3,12 +3,14 @@ package com.kltyton.companioncall.navigation;
 import com.kltyton.companioncall.api.TravelMode;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.PriorityQueue;
 import java.util.Set;
 import net.minecraft.world.phys.Vec3;
@@ -35,11 +37,23 @@ final class AStarPlanner {
     }
 
     private static final double EPS = 1.0E-7;
-    private static final double FLIGHT_GOAL_CONNECTOR_RANGE_SQR = 36.0;
+    private static final double FLIGHT_GOAL_CONNECTOR_RANGE_SQR = 324.0;
+    private static final int COARSE_AIR_STEP = 3;
+    private static final double COARSE_AIR_THRESHOLD_SQR = 81.0;
+    private static final double AIR_VERTICAL_PENALTY = 0.12;
+    private static final double AIR_HEURISTIC_WEIGHT = 1.15;
+    private static final double LONG_GROUND_HEURISTIC_WEIGHT = 1.05;
     private static final int[][] HORIZONTAL = {
             { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
             { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 }
     };
+
+    record StepKey(int fromX, int fromY, int fromZ, int toX, int toY, int toZ) {}
+
+    static StepKey stepKey(Vec3 from, Vec3 to) {
+        return new StepKey(floor(from.x), floor(from.y), floor(from.z),
+                floor(to.x), floor(to.y), floor(to.z));
+    }
 
     private static final class Key {
         final long x;
@@ -63,7 +77,7 @@ final class AStarPlanner {
             int result = Long.hashCode(x);
             result = 31 * result + Long.hashCode(y);
             result = 31 * result + Long.hashCode(z);
-            result = 31 * result + mode.hashCode();
+            result = 31 * result + Objects.hashCode(mode);
             return result;
         }
     }
@@ -79,14 +93,14 @@ final class AStarPlanner {
         final long sequence;
 
         Node(Vec3 feet, Node parent, NavigationPath.Kind kind, TravelMode mode,
-             double g, double h, long sequence) {
+             double g, double h, double heuristicWeight, long sequence) {
             this.feet = feet;
             this.parent = parent;
             this.kind = kind;
             this.mode = mode;
             this.g = g;
             this.h = h;
-            this.f = g + h;
+            this.f = g + h * heuristicWeight;
             this.sequence = sequence;
         }
     }
@@ -96,6 +110,9 @@ final class AStarPlanner {
     private final Vec3 goal;
     private final TravelMode goalMode;
     private final int nodeLimit;
+    private final Set<StepKey> blockedSteps;
+    private final double startDistance;
+    private final double heuristicWeight;
     private final PriorityQueue<Node> open = new PriorityQueue<>(
             Comparator.comparingDouble((Node node) -> node.f)
                     .thenComparingDouble(node -> node.h)
@@ -105,24 +122,44 @@ final class AStarPlanner {
     private boolean unknownSeen;
     private boolean limitHit;
     private long sequence;
+    private int stepTurns;
     private Node closest;
 
     AStarPlanner(CollisionWorld world, NavigationProfile profile, Vec3 start,
                  TravelMode startMode, Vec3 goal, TravelMode goalMode) {
-        this(world, profile, start, startMode, goal, goalMode, NODE_LIMIT);
+        this(world, profile, start, startMode, goal, goalMode, NODE_LIMIT, Collections.emptySet());
+    }
+
+    AStarPlanner(CollisionWorld world, NavigationProfile profile, Vec3 start,
+                 TravelMode startMode, Vec3 goal, TravelMode goalMode,
+                 Set<StepKey> blockedSteps) {
+        this(world, profile, start, startMode, goal, goalMode, NODE_LIMIT, blockedSteps);
     }
 
     AStarPlanner(CollisionWorld world, NavigationProfile profile, Vec3 start,
                  TravelMode startMode, Vec3 goal, TravelMode goalMode, int nodeLimit) {
+        this(world, profile, start, startMode, goal, goalMode, nodeLimit, Collections.emptySet());
+    }
+
+    AStarPlanner(CollisionWorld world, NavigationProfile profile, Vec3 start,
+                 TravelMode startMode, Vec3 goal, TravelMode goalMode, int nodeLimit,
+                 Set<StepKey> blockedSteps) {
         this.world = world;
         this.profile = profile;
         this.goal = goal;
-        this.goalMode = goalMode;
+        TravelMode resolvedStartMode = startMode == null ? profile.primaryMode() : startMode;
+        this.goalMode = goalMode == null ? profile.primaryMode() : goalMode;
         this.nodeLimit = Math.max(1, nodeLimit);
-        Node startNode = new Node(start, null, NavigationPath.Kind.START, startMode, 0.0,
-                heuristic(start), sequence++);
+        this.blockedSteps = blockedSteps == null || blockedSteps.isEmpty()
+                ? Collections.emptySet() : Set.copyOf(blockedSteps);
+        this.startDistance = start.distanceTo(goal);
+        this.heuristicWeight = this.goalMode == TravelMode.AIR
+                ? AIR_HEURISTIC_WEIGHT
+                : (this.startDistance > 16.0 ? LONG_GROUND_HEURISTIC_WEIGHT : 1.0);
+        Node startNode = new Node(start, null, NavigationPath.Kind.START, resolvedStartMode, 0.0,
+                heuristic(start), heuristicWeight, sequence++);
         closest = startNode;
-        bestG.put(new Key(start, startMode), 0.0);
+        bestG.put(new Key(start, resolvedStartMode), 0.0);
         open.add(startNode);
     }
 
@@ -131,6 +168,7 @@ final class AStarPlanner {
         if (maxExpansions <= 0) {
             return new Result(Progress.EXPANDED, null, 0);
         }
+        stepTurns++;
         int used = 0;
         while (used < maxExpansions) {
             Node current = open.poll();
@@ -159,6 +197,11 @@ final class AStarPlanner {
         return closest.parent == null ? NavigationPath.empty() : buildPath(closest, false);
     }
 
+    int stepTurns() { return stepTurns; }
+    double startDistance() { return startDistance; }
+    double closestDistance() { return closest.h; }
+    boolean usedBlockedSteps() { return !blockedSteps.isEmpty(); }
+
     private void expand(Node current) {
         if (current.mode == TravelMode.LAND) {
             expandLand(current);
@@ -173,10 +216,13 @@ final class AStarPlanner {
         int blockX = floor(current.feet.x);
         int blockZ = floor(current.feet.z);
         for (int[] direction : HORIZONTAL) {
+            int nextX = blockX + direction[0];
+            int nextZ = blockZ + direction[1];
+            Vec3 probePoint = new Vec3(nextX + 0.5, current.feet.y, nextZ + 0.5);
             CollisionWorld.CenterResult centers = world.horizontalCandidates(
-                    blockX + direction[0], blockZ + direction[1], current.feet.y, profile);
+                    nextX, nextZ, current.feet.y, profile);
             if (centers.status == CollisionWorld.Tri.UNKNOWN) {
-                unknownSeen = true;
+                noteUnknown(current, probePoint);
                 continue;
             }
             if (centers.status != CollisionWorld.Tri.CLEAR) continue;
@@ -185,7 +231,7 @@ final class AStarPlanner {
                 CollisionWorld.StandResult stands = world.standHeights(
                         center.x, center.z, current.feet.y, profile);
                 if (stands.status == CollisionWorld.Tri.UNKNOWN) {
-                    unknownSeen = true;
+                    noteUnknown(current, center);
                     continue;
                 }
                 if (stands.status != CollisionWorld.Tri.CLEAR) continue;
@@ -193,12 +239,13 @@ final class AStarPlanner {
                 for (double height : stands.heights) {
                     Vec3 target = new Vec3(center.x, height, center.z);
                     if (target.distanceToSqr(current.feet) < 1.0E-8) continue;
+                    if (repeatsBlockedStep(current.feet, target)) continue;
                     double dy = target.y - current.feet.y;
                     NavigationPath.Kind kind = kindFor(dy);
                     if (kind == null) continue;
                     CollisionWorld.Tri clear = edgeClear(current.feet, target, kind);
                     if (clear == CollisionWorld.Tri.UNKNOWN) {
-                        unknownSeen = true;
+                        noteUnknown(current, target);
                         continue;
                     }
                     if (clear != CollisionWorld.Tri.CLEAR) continue;
@@ -219,17 +266,21 @@ final class AStarPlanner {
         int blockX = floor(current.feet.x);
         int blockZ = floor(current.feet.z);
         for (int[] direction : HORIZONTAL) {
+            int nextX = blockX + direction[0];
+            int nextZ = blockZ + direction[1];
+            Vec3 probePoint = new Vec3(nextX + 0.5, current.feet.y, nextZ + 0.5);
             CollisionWorld.CenterResult water = world.waterCandidates(
-                    blockX + direction[0], blockZ + direction[1], current.feet.y, profile);
+                    nextX, nextZ, current.feet.y, profile);
             if (water.status == CollisionWorld.Tri.UNKNOWN) {
-                unknownSeen = true;
+                noteUnknown(current, probePoint);
                 continue;
             }
             if (water.status != CollisionWorld.Tri.CLEAR) continue;
             for (Vec3 target : water.centers) {
+                if (repeatsBlockedStep(current.feet, target)) continue;
                 CollisionWorld.Tri clear = entryClear(current.feet, target);
                 if (clear == CollisionWorld.Tri.UNKNOWN) {
-                    unknownSeen = true;
+                    noteUnknown(current, target);
                     continue;
                 }
                 if (clear != CollisionWorld.Tri.CLEAR) continue;
@@ -240,40 +291,67 @@ final class AStarPlanner {
     }
 
     private void expandWater(Node current) {
-        expandVolume(current, TravelMode.WATER);
+        expandVolume(current, TravelMode.WATER, 1);
         if (profile.allows(TravelMode.LAND)) expandToLand(current);
     }
 
     private void expandAir(Node current) {
-        expandVolume(current, TravelMode.AIR);
+        boolean farFromGoal = current.feet.distanceToSqr(goal) > COARSE_AIR_THRESHOLD_SQR;
+        if (farFromGoal) {
+            expandVolume(current, TravelMode.AIR, COARSE_AIR_STEP);
+        } else {
+            expandVolume(current, TravelMode.AIR, 1);
+        }
     }
 
-    private void expandVolume(Node current, TravelMode mode) {
+    private void expandVolume(Node current, TravelMode mode, int stride) {
+        NavigationPath.Kind kind = mode == TravelMode.WATER
+                ? NavigationPath.Kind.SWIM : NavigationPath.Kind.FLY;
         for (int dx = -1; dx <= 1; dx++) {
             for (int dy = -1; dy <= 1; dy++) {
                 for (int dz = -1; dz <= 1; dz++) {
                     if (dx == 0 && dy == 0 && dz == 0) continue;
-                    Vec3 target = current.feet.add(dx, dy, dz);
+                    Vec3 target = current.feet.add(dx * stride, dy * stride, dz * stride);
+                    if (repeatsBlockedStep(current.feet, target)) continue;
                     CollisionWorld.Tri clear = world.segmentClear(current.feet, target, profile);
                     if (clear == CollisionWorld.Tri.UNKNOWN) {
-                        unknownSeen = true;
+                        noteUnknown(current, target);
+                        if (stride > 1) expandFineVolumeStep(current, mode, kind, dx, dy, dz);
                         continue;
                     }
-                    if (clear != CollisionWorld.Tri.CLEAR) continue;
+                    if (clear != CollisionWorld.Tri.CLEAR) {
+                        if (stride > 1) expandFineVolumeStep(current, mode, kind, dx, dy, dz);
+                        continue;
+                    }
                     if (mode == TravelMode.WATER) {
                         CollisionWorld.Tri immersion = world.waterImmersion(target, profile);
                         if (immersion == CollisionWorld.Tri.UNKNOWN) {
-                            unknownSeen = true;
+                            noteUnknown(current, target);
                             continue;
                         }
                         if (immersion != CollisionWorld.Tri.CLEAR) continue;
                     }
-                    NavigationPath.Kind kind = mode == TravelMode.WATER
-                            ? NavigationPath.Kind.SWIM : NavigationPath.Kind.FLY;
-                    add(current, target, kind, mode, current.feet.distanceTo(target));
+                    double stepCost = current.feet.distanceTo(target);
+                    if (mode == TravelMode.AIR) stepCost += Math.abs(dy * stride) * AIR_VERTICAL_PENALTY;
+                    add(current, target, kind, mode, stepCost);
                 }
             }
         }
+    }
+
+    private void expandFineVolumeStep(Node current, TravelMode mode, NavigationPath.Kind kind,
+                                      int dx, int dy, int dz) {
+        Vec3 fine = current.feet.add(dx, dy, dz);
+        if (repeatsBlockedStep(current.feet, fine)) return;
+        CollisionWorld.Tri clear = world.segmentClear(current.feet, fine, profile);
+        if (clear == CollisionWorld.Tri.UNKNOWN) {
+            noteUnknown(current, fine);
+            return;
+        }
+        if (clear != CollisionWorld.Tri.CLEAR) return;
+        double stepCost = current.feet.distanceTo(fine);
+        if (mode == TravelMode.AIR) stepCost += Math.abs(dy) * AIR_VERTICAL_PENALTY;
+        add(current, fine, kind, mode, stepCost);
     }
 
     private void expandToLand(Node current) {
@@ -281,17 +359,20 @@ final class AStarPlanner {
         int blockZ = floor(current.feet.z);
         CollisionWorld.FluidResult surface = world.waterSurfaceAt(current.feet);
         if (surface.status == CollisionWorld.Tri.UNKNOWN) {
-            unknownSeen = true;
+            noteUnknown(current, current.feet);
             return;
         }
         double fluidJumpThreshold = (profile.localMaxY() - profile.localMinY()) < 0.4 ? 0.0 : 0.4;
         boolean floatingExit = surface.water && world.waterDepthAt(current.feet, surface.top, profile) > fluidJumpThreshold;
         double maxWaterExitY = floatingExit ? surface.top + 0.65 : Double.POSITIVE_INFINITY;
         for (int[] direction : HORIZONTAL) {
+            int nextX = blockX + direction[0];
+            int nextZ = blockZ + direction[1];
+            Vec3 probePoint = new Vec3(nextX + 0.5, current.feet.y, nextZ + 0.5);
             CollisionWorld.CenterResult centers = world.horizontalCandidates(
-                    blockX + direction[0], blockZ + direction[1], current.feet.y, profile);
+                    nextX, nextZ, current.feet.y, profile);
             if (centers.status == CollisionWorld.Tri.UNKNOWN) {
-                unknownSeen = true;
+                noteUnknown(current, probePoint);
                 continue;
             }
             if (centers.status != CollisionWorld.Tri.CLEAR) continue;
@@ -300,7 +381,7 @@ final class AStarPlanner {
                 CollisionWorld.StandResult stands = world.standHeights(
                         center.x, center.z, current.feet.y, profile);
                 if (stands.status == CollisionWorld.Tri.UNKNOWN) {
-                    unknownSeen = true;
+                    noteUnknown(current, center);
                     continue;
                 }
                 if (stands.status != CollisionWorld.Tri.CLEAR) continue;
@@ -309,12 +390,13 @@ final class AStarPlanner {
                     if (height > maxWaterExitY) continue;
                     Vec3 target = new Vec3(center.x, height, center.z);
                     if (target.distanceToSqr(current.feet) < 1.0E-8) continue;
+                    if (repeatsBlockedStep(current.feet, target)) continue;
                     double dy = target.y - current.feet.y;
                     NavigationPath.Kind kind = kindFor(dy);
                     if (kind == null) continue;
                     CollisionWorld.Tri clear = transitionLandClear(current.feet, target, kind);
                     if (clear == CollisionWorld.Tri.UNKNOWN) {
-                        unknownSeen = true;
+                        noteUnknown(current, target);
                         continue;
                     }
                     if (clear != CollisionWorld.Tri.CLEAR) continue;
@@ -325,6 +407,17 @@ final class AStarPlanner {
                 }
                 if (centerIndex == 0 && added) break;
             }
+        }
+    }
+
+    private boolean repeatsBlockedStep(Vec3 from, Vec3 to) {
+        return !blockedSteps.isEmpty() && blockedSteps.contains(stepKey(from, to));
+    }
+
+    private void noteUnknown(Node current, Vec3 toward) {
+        if (current.parent == null || toward == null
+                || toward.distanceToSqr(goal) < current.feet.distanceToSqr(goal) - 0.25) {
+            unknownSeen = true;
         }
     }
 
@@ -389,7 +482,7 @@ final class AStarPlanner {
         }
         bestG.put(key, score);
         closed.remove(key);
-        open.add(new Node(feet, parent, kind, mode, score, heuristic(feet), sequence++));
+        open.add(new Node(feet, parent, kind, mode, score, heuristic(feet), heuristicWeight, sequence++));
         return true;
     }
 

@@ -27,7 +27,10 @@ import com.kltyton.companioncall.storage.transfer.LegacyTeleportTarget;
 
 public final class VersionCalls {
     public static void setPathMode(net.minecraft.world.level.pathfinder.Node node, com.kltyton.companioncall.api.TravelMode mode) {
-        node.type = switch (mode) {
+        if (node == null) return;
+        com.kltyton.companioncall.api.TravelMode effective = mode == null
+                ? com.kltyton.companioncall.api.TravelMode.LAND : mode;
+        node.type = switch (effective) {
             case LAND -> net.minecraft.world.level.pathfinder.BlockPathTypes.WALKABLE;
             case AIR -> net.minecraft.world.level.pathfinder.BlockPathTypes.OPEN;
             case WATER -> net.minecraft.world.level.pathfinder.BlockPathTypes.WATER;

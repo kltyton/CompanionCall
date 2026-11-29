@@ -128,7 +128,7 @@ public final class MobDriver {
 
         List<NavigationPath.Segment> segments = path.segments();
         int advances = 0;
-        while (advances++ < 2) {
+        while (advances++ < 4) {
             segment = currentSegment(path);
             if (!landSegment(segment)) return CursorUpdate.TRACKING;
             boolean atWaypoint = reachedLandWaypoint(position, segment.to());
@@ -137,18 +137,43 @@ public final class MobDriver {
             if (cursorSegment >= segments.size() - 1) {
                 return passed && !atWaypoint ? CursorUpdate.REPLAN : CursorUpdate.TRACKING;
             }
-            if (passed && offLandLeg(position, segment)) return CursorUpdate.REPLAN;
+            if (passed && offLandLeg(position, segment)) {
+                CursorUpdate rejoined = tryRejoinAhead(session, position, path);
+                if (rejoined != null) return rejoined;
+                return CursorUpdate.REPLAN;
+            }
 
             NavigationPath.Segment following = segments.get(cursorSegment + 1);
             CollisionWorld.Tri join = joinFollowingLandSegment(session, position, following);
             if (join == CollisionWorld.Tri.UNKNOWN) return CursorUpdate.WAITING_REGION;
-            if (join != CollisionWorld.Tri.CLEAR) return CursorUpdate.REPLAN;
+            if (join != CollisionWorld.Tri.CLEAR) {
+                CursorUpdate rejoined = tryRejoinAhead(session, position, path);
+                if (rejoined != null) return rejoined;
+                return CursorUpdate.REPLAN;
+            }
 
             cursorSegment++;
             routeCursor = Math.max(routeCursor, path.distanceAt(cursorSegment));
             landLegOrigin = position;
         }
         return CursorUpdate.TRACKING;
+    }
+
+    private CursorUpdate tryRejoinAhead(NavigationSession session, Vec3 position, NavigationPath path) {
+        List<NavigationPath.Segment> segments = path.segments();
+        int limit = Math.min(segments.size() - 1, cursorSegment + 4);
+        boolean unknown = false;
+        for (int candidate = limit; candidate >= cursorSegment + 1; candidate--) {
+            CollisionWorld.Tri join = joinFollowingLandSegment(session, position, segments.get(candidate));
+            if (join == CollisionWorld.Tri.CLEAR) {
+                cursorSegment = candidate;
+                routeCursor = Math.max(routeCursor, path.distanceAt(cursorSegment));
+                landLegOrigin = position;
+                return CursorUpdate.TRACKING;
+            }
+            if (join == CollisionWorld.Tri.UNKNOWN) unknown = true;
+        }
+        return unknown ? CursorUpdate.WAITING_REGION : null;
     }
 
     double routeCursor() { return routeCursor; }

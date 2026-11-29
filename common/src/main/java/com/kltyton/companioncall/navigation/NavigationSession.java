@@ -11,8 +11,11 @@ import com.kltyton.companioncall.entity.navigation.RecallMotionIntent;
 import com.kltyton.companioncall.platform.NativeVersion;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -38,6 +41,10 @@ public final class NavigationSession {
     private static final double CONTINUATION_START_DISTANCE = 224.0;
     private static final int MAX_PREFIX_POINTS = 6;
     private static final double MAX_PREFIX_LENGTH = 6.0;
+    private static final int MAX_BLOCKED_STEPS = 16;
+    private static final double DETOUR_CLEAR_DISTANCE_SQR = 16.0;
+    private static final int EARLY_FRONTIER_TURNS = 8;
+    private static final double EARLY_FRONTIER_PROGRESS = 6.0;
     private static final double EPS = 1.0E-5;
 
     private final Entity entity;
@@ -65,6 +72,8 @@ public final class NavigationSession {
     private long continuationRetryTick = -1;
     private int replans;
     private Vec3 obstructionOrigin;
+    private Vec3 detourOrigin;
+    private final Set<AStarPlanner.StepKey> blockedSteps = new LinkedHashSet<>();
     private boolean attemptedTakeoff;
     private long takeoffUntil = -1;
     private long retryTick = -1;
@@ -240,6 +249,8 @@ public final class NavigationSession {
         continuationRetryTick = -1;
         replans = 0;
         obstructionOrigin = null;
+        detourOrigin = null;
+        blockedSteps.clear();
         attemptedTakeoff = false;
         takeoffUntil = -1;
         retryTick = -1;
@@ -322,7 +333,7 @@ public final class NavigationSession {
     }
 
     private boolean tryArrive(Vec3 requested, long tick) {
-        if (fixedGoal && targetGoal != null) return arriveAt(targetGoal, targetMode);
+        if (fixedGoal && targetGoal != null) return arriveAt(targetGoal, targetModeOrPrimary());
         if (requested == null) return false;
         world.beginStep();
         NavigationGeometry.Resolution resolution = geometry.resolveGoal(profile, requested);
@@ -343,10 +354,12 @@ public final class NavigationSession {
     }
 
     private boolean arriveAt(Vec3 target, TravelMode mode) {
-        double radius = NavigationGeometry.arrivalRadius(mode);
+        if (target == null) return false;
+        TravelMode effective = mode != null ? mode : targetModeOrPrimary();
+        double radius = NavigationGeometry.arrivalRadius(effective);
         if (entity.position().distanceToSqr(target) > radius * radius) return false;
         world.beginStep();
-        if (geometry.arrivalClear(profile, entity.position(), target, mode) != CollisionWorld.Tri.CLEAR) return false;
+        if (geometry.arrivalClear(profile, entity.position(), target, effective) != CollisionWorld.Tri.CLEAR) return false;
         terminate(NavigationStatus.ARRIVED);
         return true;
     }
@@ -573,7 +586,10 @@ public final class NavigationSession {
         }
         if (steering == null) {
             steering = driver.pursuitWaypoint(this, pursuit.speed());
-            if (steering != null) mode = driver.movementMode(this);
+            if (steering != null) {
+                mode = driver.movementMode(this);
+                if (mode == null) mode = flying() ? TravelMode.AIR : targetModeOrPrimary();
+            }
         }
         if (!flying() && steering == null && (status == NavigationStatus.SEARCHING || status == NavigationStatus.WAITING_REGION)) {
             steering = pursuitPrefix(pursuit);
@@ -718,14 +734,14 @@ public final class NavigationSession {
         if (awaitingContinuation() && from.distanceToSqr(path.end()) <= .25) return false;
         if ((!flying() || driver.isFinalFlightLeg(path)
                 && MobDriver.reachedFlightWaypoint(from, path.end()))
-                && arriveAt(targetGoal, targetMode)) return false;
+                && arriveAt(targetGoal, targetModeOrPrimary())) return false;
         if (finishPartialEndpoint()) return false;
         if (segment == null || from.distanceToSqr(segment.to()) <= EPS) {
             if (!canMoveDirectlyTo(targetGoal)) {
                 beginReplan(tick);
                 return false;
             }
-            var kind = NavigationGeometry.kindForMode(profile, from, targetGoal, targetMode);
+            var kind = NavigationGeometry.kindForMode(profile, from, targetGoal, targetModeOrPrimary());
             if (kind == null) {
                 beginReplan(tick);
                 return false;
@@ -843,6 +859,18 @@ public final class NavigationSession {
                 if (partialGoal && partialUpdateTick != tick) {
                     partialUpdateTick = tick;
                     updatePartialPath(search.closestPath(), tick);
+                } else if (!flying() && !fixedGoal && pursuitGrounded != null
+                        && partialUpdateTick != tick
+                        && search.stepTurns() >= EARLY_FRONTIER_TURNS
+                        && search.startDistance() > 16.0
+                        && search.startDistance() - search.closestDistance() >= EARLY_FRONTIER_PROGRESS) {
+                    NavigationPath closest = search.closestPath();
+                    if (!closest.isEmpty()) {
+                        partialUpdateTick = tick;
+                        NavigationPath combined = searchPrefix.isEmpty()
+                                ? closest : searchPrefix.append(closest);
+                        updatePartialPath(combined, tick);
+                    }
                 }
                 return result.used;
             }
@@ -858,7 +886,13 @@ public final class NavigationSession {
             }
             case NO_ROUTE -> {
                 if (pendingGoalReplan) startRequest(requestedGoal, tick);
-                else if (queueTakeoff(tick)) search = null;
+                else if (search != null && search.usedBlockedSteps()) {
+                    blockedSteps.clear();
+                    detourOrigin = null;
+                    search = null;
+                    status = NavigationStatus.SEARCHING;
+                    retryTick = 0;
+                } else if (queueTakeoff(tick)) search = null;
                 else if (!finishPartialSearch(tick, NavigationStatus.NO_ROUTE_IN_REGION)) terminate(NavigationStatus.NO_ROUTE_IN_REGION);
                 return result.used;
             }
@@ -946,7 +980,7 @@ public final class NavigationSession {
             nextValidationTick = tick;
             return false;
         }
-        search = new AStarPlanner(world, profile, startPoint, start.mode, goal.point, goal.mode);
+        search = new AStarPlanner(world, profile, startPoint, start.mode, goal.point, goal.mode, blockedSteps);
         status = NavigationStatus.SEARCHING;
         retryTick = 0;
         driver.pathChanged(this, tick);
@@ -1198,8 +1232,10 @@ public final class NavigationSession {
             return;
         }
         if (obstruction) {
+            recordBlockedStep();
             replans++;
             obstructionOrigin = entity.position();
+            detourOrigin = entity.position();
         }
         partialExhausted = false;
         partialGoal = false;
@@ -1245,6 +1281,32 @@ public final class NavigationSession {
         if (obstructionOrigin != null && entity.position().distanceToSqr(obstructionOrigin) >= 2.25) {
             replans = 0;
             obstructionOrigin = null;
+        }
+        if (detourOrigin != null && entity.position().distanceToSqr(detourOrigin) >= DETOUR_CLEAR_DISTANCE_SQR) {
+            blockedSteps.clear();
+            detourOrigin = null;
+        }
+    }
+
+    private void recordBlockedStep() {
+        if (path.segments().isEmpty()) return;
+        int index = Math.min(Math.max(driver.cursorSegment(), 0), path.segments().size() - 1);
+        NavigationPath.Segment segment = path.segments().get(index);
+        addBlockedStep(AStarPlanner.stepKey(segment.from(), segment.to()));
+        Vec3 position = entity.position();
+        if (position.distanceToSqr(segment.from()) > 0.25) {
+            addBlockedStep(AStarPlanner.stepKey(position, segment.to()));
+        }
+    }
+
+    private void addBlockedStep(AStarPlanner.StepKey key) {
+        blockedSteps.remove(key);
+        blockedSteps.add(key);
+        while (blockedSteps.size() > MAX_BLOCKED_STEPS) {
+            Iterator<AStarPlanner.StepKey> it = blockedSteps.iterator();
+            if (!it.hasNext()) break;
+            it.next();
+            it.remove();
         }
     }
 

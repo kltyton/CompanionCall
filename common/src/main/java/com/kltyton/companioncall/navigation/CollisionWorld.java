@@ -84,10 +84,12 @@ final class CollisionWorld {
     }
 
     private static final class Cell {
+        final BlockState state;
         final List<AABB> boxes;
         final FluidState fluid;
 
-        Cell(List<AABB> boxes, FluidState fluid) {
+        Cell(BlockState state, List<AABB> boxes, FluidState fluid) {
+            this.state = state;
             this.boxes = boxes;
             this.fluid = fluid;
         }
@@ -96,23 +98,36 @@ final class CollisionWorld {
     private record GroundProbe(double x, double y, double z, double minX, double minY,
                                double minZ, double maxX, double maxY, double maxZ) {}
 
+    private record BodyKey(long x, long y, long z, double minX, double minY,
+                           double minZ, double maxX, double maxY, double maxZ) {}
+
+    private record StandKey(long x, long z, long nearY, double minX, double minY,
+                            double minZ, double maxX, double maxY, double maxZ,
+                            double maxUpStep, double maxJumpHeight, double maxDropHeight,
+                            boolean canJump, boolean canDrop) {}
+
     private static final double EPS = 1.0E-7;
     private static final double TOUCH = 1.0E-4;
     private static final double MAX_SWEEP_SPAN = 6.0;
     private static final double TREE_GROUND_SEARCH_DEPTH = 24.0;
+    private static final double AIR_GROUND_SEARCH_DEPTH = 12.0;
 
     private final ServerLevel level;
     private final CollisionContext context;
+    private final boolean fireImmune;
     private final int minY;
     private final int maxYExclusive;
     private final Map<BlockPos, Cell> cells = new HashMap<>();
     private final Map<GroundProbe, GroundResult> groundDestinations = new HashMap<>();
+    private final Map<BodyKey, Tri> bodyClearCache = new HashMap<>();
+    private final Map<StandKey, StandResult> standCache = new HashMap<>();
     private Entity approachObstacle;
 
     CollisionWorld(ServerLevel level, Entity entity) {
         if (entity == null) throw new IllegalArgumentException("Collision entity is required");
         this.level = level;
         this.context = CollisionContext.of(entity);
+        this.fireImmune = entity.fireImmune();
         this.minY = com.kltyton.companioncall.platform.NativeVersion.minY(level);
         this.maxYExclusive = this.minY + level.getHeight();
     }
@@ -120,10 +135,17 @@ final class CollisionWorld {
     void beginStep() {
         cells.clear();
         groundDestinations.clear();
+        bodyClearCache.clear();
+        standCache.clear();
     }
 
     void approachObstacle(Entity obstacle) {
-        approachObstacle = obstacle;
+        if (approachObstacle != obstacle) {
+            approachObstacle = obstacle;
+            bodyClearCache.clear();
+            standCache.clear();
+            groundDestinations.clear();
+        }
     }
 
     boolean insideBuildHeight(Vec3 feet, NavigationProfile profile) {
@@ -167,6 +189,17 @@ final class CollisionWorld {
 
     Tri bodyClear(Vec3 feet, NavigationProfile profile) {
         if (!insideBuildHeight(feet, profile)) return Tri.BLOCKED;
+        BodyKey key = new BodyKey(Math.round(feet.x * 4096.0), Math.round(feet.y * 4096.0),
+                Math.round(feet.z * 4096.0), profile.localMinX(), profile.localMinY(),
+                profile.localMinZ(), profile.localMaxX(), profile.localMaxY(), profile.localMaxZ());
+        Tri cached = bodyClearCache.get(key);
+        if (cached != null) return cached;
+        Tri result = computeBodyClear(feet, profile);
+        bodyClearCache.put(key, result);
+        return result;
+    }
+
+    private Tri computeBodyClear(Vec3 feet, NavigationProfile profile) {
         AABB body = profile.boxAt(feet);
         if (!insideBorder(body)) return Tri.BLOCKED;
         if (approachObstacle != null && body.deflate(.001).intersects(approachObstacle.getBoundingBox().deflate(.001))) return Tri.BLOCKED;
@@ -260,6 +293,19 @@ final class CollisionWorld {
 
     StandResult standHeights(double x, double z, double nearY, NavigationProfile profile) {
         requireServerThread();
+        StandKey key = new StandKey(Math.round(x * 4096.0), Math.round(z * 4096.0),
+                Math.round(nearY * 4096.0), profile.localMinX(), profile.localMinY(),
+                profile.localMinZ(), profile.localMaxX(), profile.localMaxY(), profile.localMaxZ(),
+                profile.maxUpStep(), profile.maxJumpHeight(), profile.maxDropHeight(),
+                profile.canJump(), profile.canDrop());
+        StandResult cached = standCache.get(key);
+        if (cached != null) return cached;
+        StandResult result = computeStandHeights(x, z, nearY, profile);
+        standCache.put(key, result);
+        return result;
+    }
+
+    private StandResult computeStandHeights(double x, double z, double nearY, NavigationProfile profile) {
         double maxRise = Math.max(profile.maxUpStep(),
                 profile.canJump() ? profile.maxJumpHeight() : 0.0);
         double minFeet = nearY - (profile.canDrop() ? profile.maxDropHeight() : 0.0);
@@ -290,9 +336,55 @@ final class CollisionWorld {
             if (valid.size() >= 4) break;
             Tri clear = bodyClear(new Vec3(x, feet, z), profile);
             if (clear == Tri.UNKNOWN) return new StandResult(Tri.UNKNOWN, Collections.emptyList());
-            if (clear == Tri.CLEAR) valid.add(feet);
+            if (clear != Tri.CLEAR) continue;
+            Tri safe = footingSafe(x, feet, z, profile);
+            if (safe == Tri.UNKNOWN) return new StandResult(Tri.UNKNOWN, Collections.emptyList());
+            if (safe == Tri.CLEAR) valid.add(feet);
         }
         return new StandResult(Tri.CLEAR, valid);
+    }
+
+    Tri footingSafe(double x, double feetY, double z, NavigationProfile profile) {
+        int minBX = floor(x + profile.localMinX() + 0.05);
+        int maxBX = floor(x + profile.localMaxX() - 0.05);
+        int minBZ = floor(z + profile.localMinZ() + 0.05);
+        int maxBZ = floor(z + profile.localMaxZ() - 0.05);
+        if (minBX > maxBX) {
+            minBX = floor(x);
+            maxBX = minBX;
+        }
+        if (minBZ > maxBZ) {
+            minBZ = floor(z);
+            maxBZ = minBZ;
+        }
+        int supportY = floor(feetY + profile.localMinY() - EPS);
+        int feetBlockY = floor(feetY + profile.localMinY() + 0.05);
+        if (!chunksLoaded(minBX, maxBX, minBZ, maxBZ)) return Tri.UNKNOWN;
+        for (int bx = minBX; bx <= maxBX; bx++) {
+            for (int bz = minBZ; bz <= maxBZ; bz++) {
+                if (supportY >= minY && supportY < maxYExclusive
+                        && isHazardous(cell(new BlockPos(bx, supportY, bz)))) {
+                    return Tri.BLOCKED;
+                }
+                if (feetBlockY != supportY && feetBlockY >= minY && feetBlockY < maxYExclusive
+                        && isHazardous(cell(new BlockPos(bx, feetBlockY, bz)))) {
+                    return Tri.BLOCKED;
+                }
+            }
+        }
+        return Tri.CLEAR;
+    }
+
+    private boolean isHazardous(Cell cell) {
+        if (cell.fluid.is(FluidTags.LAVA)) return true;
+        BlockState state = cell.state;
+        if (!fireImmune && (state.is(Blocks.FIRE) || state.is(Blocks.SOUL_FIRE)
+                || state.is(Blocks.MAGMA_BLOCK) || state.is(Blocks.CAMPFIRE)
+                || state.is(Blocks.SOUL_CAMPFIRE))) {
+            return true;
+        }
+        return state.is(Blocks.POWDER_SNOW) || state.is(Blocks.CACTUS)
+                || state.is(Blocks.SWEET_BERRY_BUSH);
     }
 
     Tri groundedSegmentResult(Vec3 from, Vec3 to, NavigationProfile profile) {
@@ -360,7 +452,14 @@ final class CollisionWorld {
     private GroundResult findGroundDestination(Vec3 selected, NavigationProfile profile) {
         BlockPos canopy = new BlockPos(floor(selected.x), floor(selected.y - EPS), floor(selected.z));
         if (!hasChunk(canopy)) return new GroundResult(Tri.UNKNOWN, null);
-        if (!isTreeCanopy(canopy)) return new GroundResult(Tri.CLEAR, null);
+        if (!isTreeCanopy(canopy)) {
+            StandResult immediate = standHeights(selected.x, selected.z, selected.y, profile);
+            if (immediate.status == Tri.UNKNOWN) return new GroundResult(Tri.UNKNOWN, null);
+            if (!immediate.heights.isEmpty()) return new GroundResult(Tri.CLEAR, null);
+            GroundResult airGround = groundBelow(selected, profile, AIR_GROUND_SEARCH_DEPTH, false);
+            if (airGround.status == Tri.UNKNOWN || airGround.point != null) return airGround;
+            return new GroundResult(Tri.CLEAR, null);
+        }
 
         boolean unknown = false;
         int[][] offsets = {
@@ -368,7 +467,8 @@ final class CollisionWorld {
                 { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 }
         };
         for (int[] offset : offsets) {
-            GroundResult ground = groundBelow(selected.add(offset[0], 0, offset[1]), profile);
+            GroundResult ground = groundBelow(selected.add(offset[0], 0, offset[1]), profile,
+                    TREE_GROUND_SEARCH_DEPTH, true);
             if (ground.status == Tri.UNKNOWN) {
                 unknown = true;
             } else if (ground.point != null) {
@@ -378,8 +478,9 @@ final class CollisionWorld {
         return new GroundResult(unknown ? Tri.UNKNOWN : Tri.CLEAR, null);
     }
 
-    private GroundResult groundBelow(Vec3 selected, NavigationProfile profile) {
-        double minFeet = selected.y - TREE_GROUND_SEARCH_DEPTH;
+    private GroundResult groundBelow(Vec3 selected, NavigationProfile profile,
+                                     double searchDepth, boolean skipTree) {
+        double minFeet = selected.y - searchDepth;
         AABB probe = new AABB(selected.x + profile.localMinX(), minFeet + profile.localMinY() - .05,
                 selected.z + profile.localMinZ(), selected.x + profile.localMaxX(),
                 selected.y + profile.localMinY() + .05, selected.z + profile.localMaxZ());
@@ -395,10 +496,13 @@ final class CollisionWorld {
             if (!hasChunk(support) || !hasChunk(support.below())) {
                 return new GroundResult(Tri.UNKNOWN, null);
             }
-            if (!stableGround(support)) continue;
+            if (skipTree && !stableGround(support)) continue;
             Tri body = bodyClear(new Vec3(selected.x, feetY, selected.z), profile);
             if (body == Tri.UNKNOWN) return new GroundResult(Tri.UNKNOWN, null);
-            if (body == Tri.CLEAR && (best == null || feetY > best.y)) {
+            if (body != Tri.CLEAR) continue;
+            Tri safe = footingSafe(selected.x, feetY, selected.z, profile);
+            if (safe == Tri.UNKNOWN) return new GroundResult(Tri.UNKNOWN, null);
+            if (safe == Tri.CLEAR && (best == null || feetY > best.y)) {
                 best = new Vec3(selected.x, feetY, selected.z);
             }
         }
@@ -406,14 +510,14 @@ final class CollisionWorld {
     }
 
     private boolean isTreeCanopy(BlockPos pos) {
-        BlockState state = level.getBlockState(pos);
+        BlockState state = cell(pos).state;
         return state.is(BlockTags.LEAVES)
-                || state.is(Blocks.SNOW) && level.getBlockState(pos.below()).is(BlockTags.LEAVES);
+                || state.is(Blocks.SNOW) && cell(pos.below()).state.is(BlockTags.LEAVES);
     }
 
     private boolean stableGround(BlockPos pos) {
-        BlockState state = level.getBlockState(pos);
-        if (state.is(Blocks.SNOW)) state = level.getBlockState(pos.below());
+        BlockState state = cell(pos).state;
+        if (state.is(Blocks.SNOW)) state = cell(pos.below()).state;
         return !state.isAir() && !state.is(BlockTags.LEAVES) && !state.is(BlockTags.LOGS);
     }
 
@@ -631,7 +735,7 @@ final class CollisionWorld {
         for (AABB local : shape.toAabbs()) {
             boxes.add(local.move(pos.getX(), pos.getY(), pos.getZ()));
         }
-        Cell cell = new Cell(boxes, level.getFluidState(pos));
+        Cell cell = new Cell(state, boxes, level.getFluidState(pos));
         cells.put(pos.immutable(), cell);
         return cell;
     }

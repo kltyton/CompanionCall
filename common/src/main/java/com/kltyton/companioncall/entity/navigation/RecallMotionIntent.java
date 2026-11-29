@@ -15,9 +15,12 @@ public final class RecallMotionIntent {
     private RecallMotionIntent() {}
 
     public static void prepare(Mob mob, Vec3 target, double multiplier, TravelMode mode) {
+        if (mob == null || target == null) return;
+        TravelMode effective = mode != null ? mode
+                : (mob.isNoGravity() && !mob.onGround() ? TravelMode.AIR : TravelMode.LAND);
         double centerOffset = ((int) (mob.getBbWidth() + 1.0F)) * .5;
         var node = new Node(Mth.floor(target.x - centerOffset), Mth.floor(target.y), Mth.floor(target.z - centerOffset));
-        NativeVersion.setPathMode(node, mode);
+        NativeVersion.setPathMode(node, effective);
         var nodes = new ArrayList<Node>(1);
         nodes.add(node);
         mob.getNavigation().moveTo(new Path(nodes, BlockPos.containing(target), true), multiplier);

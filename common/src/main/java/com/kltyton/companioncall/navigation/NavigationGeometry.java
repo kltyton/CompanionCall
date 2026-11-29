@@ -8,7 +8,8 @@ import net.minecraft.world.phys.Vec3;
 
 /** Collision, support, mode-transition and path-shortcut predicates for one session. */
 final class NavigationGeometry {
-    private static final int MAX_SHORTCUT_POINTS = 16;
+    private static final int MAX_SHORTCUT_POINTS = 64;
+    private static final double MAX_SHORTCUT_DISTANCE_SQR = 64.0 * 64.0;
     private static final double MAX_DIRECT_HEIGHT_CHANGE_DISTANCE_SQR = 4.0;
     private static final double EPS = 1.0E-5;
 
@@ -189,12 +190,13 @@ final class NavigationGeometry {
 
     CollisionWorld.Tri arrivalClear(NavigationProfile profile, Vec3 from, Vec3 to,
                                     TravelMode mode) {
-        if (mode == TravelMode.LAND) {
+        TravelMode effective = mode != null ? mode : profile.primaryMode();
+        if (effective == TravelMode.LAND) {
             NavigationPath.Kind kind = classify(profile, from, to);
             if (kind == null) return CollisionWorld.Tri.BLOCKED;
             return validateShortcut(profile, from, to, kind);
         }
-        if (mode == TravelMode.WATER) return world.waterSegmentClear(from, to, profile);
+        if (effective == TravelMode.WATER) return world.waterSegmentClear(from, to, profile);
         return world.segmentClear(from, to, profile);
     }
 
@@ -225,6 +227,7 @@ final class NavigationGeometry {
 
     boolean canMoveDirectlyToResolved(NavigationProfile profile, Vec3 target,
                                       TravelMode targetMode) {
+        if (target == null || targetMode == null) return false;
         Vec3 from = entity.position();
         TravelMode current = currentMode(profile);
         if (current == targetMode) {
@@ -248,6 +251,7 @@ final class NavigationGeometry {
     }
 
     TravelMode exactTargetMode(NavigationProfile profile, Vec3 target) {
+        if (target == null) return null;
         if (profile.allows(TravelMode.WATER)
                 && world.waterImmersion(target, profile) == CollisionWorld.Tri.CLEAR) {
             return TravelMode.WATER;
@@ -294,26 +298,29 @@ final class NavigationGeometry {
                 afterModeSwitch = previous == NavigationPath.Kind.SWIM
                         || previous == NavigationPath.Kind.FLY;
             }
-            int limit = Math.min(source.size() - 1, index + MAX_SHORTCUT_POINTS);
             if (!afterModeSwitch) {
-                for (int candidate = limit; candidate >= index + 2; candidate--) {
-                    double y = source.get(index).feet().y;
-                    boolean flat = true;
-                    for (int k = index + 1; k <= candidate; k++) {
-                        if (Math.abs(source.get(k).feet().y - y) > 0.02
-                                || source.get(k).incoming() != NavigationPath.Kind.WALK) {
-                            flat = false;
-                            break;
-                        }
+                Vec3 from = source.get(index).feet();
+                int limit = Math.min(source.size() - 1, index + MAX_SHORTCUT_POINTS);
+                int maxFlat = index;
+                for (int k = index + 1; k <= limit; k++) {
+                    Vec3 candidateFeet = source.get(k).feet();
+                    if (Math.abs(candidateFeet.y - from.y) > 0.02
+                            || source.get(k).incoming() != NavigationPath.Kind.WALK
+                            || candidateFeet.distanceToSqr(from) > MAX_SHORTCUT_DISTANCE_SQR) {
+                        break;
                     }
-                    if (!flat) continue;
-                    Vec3 from = source.get(index).feet();
+                    maxFlat = k;
+                }
+                int candidate = maxFlat;
+                while (candidate > index + 1) {
                     Vec3 to = source.get(candidate).feet();
-                    if (world.segmentClear(from, to, profile) != CollisionWorld.Tri.CLEAR) continue;
-                    if (world.groundedSegmentResult(from, to, profile)
-                            != CollisionWorld.Tri.CLEAR) continue;
-                    far = candidate;
-                    break;
+                    if (world.segmentClear(from, to, profile) == CollisionWorld.Tri.CLEAR
+                            && world.groundedSegmentResult(from, to, profile)
+                            == CollisionWorld.Tri.CLEAR) {
+                        far = candidate;
+                        break;
+                    }
+                    candidate = index + (candidate - index) / 2;
                 }
             }
             NavigationPath.Point selected = source.get(far);
@@ -332,27 +339,29 @@ final class NavigationGeometry {
         int index = 0;
         while (index < source.size() - 1) {
             int far = index + 1;
+            Vec3 from = source.get(index).feet();
             if (source.get(index + 1).incoming() == runKind
-                    && source.get(index + 1).feet().distanceToSqr(source.get(index).feet())
-                    > 1.0E-8) {
+                    && source.get(index + 1).feet().distanceToSqr(from) > 1.0E-8) {
                 int limit = Math.min(source.size() - 1, index + MAX_SHORTCUT_POINTS);
-                for (int candidate = limit; candidate >= index + 2; candidate--) {
-                    boolean sameRun = true;
-                    for (int k = index + 1; k <= candidate; k++) {
-                        if (source.get(k).incoming() != runKind) {
-                            sameRun = false;
-                            break;
-                        }
+                int maxRun = index;
+                for (int k = index + 1; k <= limit; k++) {
+                    if (source.get(k).incoming() != runKind
+                            || source.get(k).feet().distanceToSqr(from) > MAX_SHORTCUT_DISTANCE_SQR) {
+                        break;
                     }
-                    if (!sameRun) continue;
-                    Vec3 from = source.get(index).feet();
+                    maxRun = k;
+                }
+                int candidate = maxRun;
+                while (candidate > index + 1) {
                     Vec3 to = source.get(candidate).feet();
                     CollisionWorld.Tri clear = runKind == NavigationPath.Kind.FLY
                             ? validateDirect(profile, from, to, NavigationPath.Kind.FLY)
                             : world.waterSegmentClear(from, to, profile);
-                    if (clear != CollisionWorld.Tri.CLEAR) continue;
-                    far = candidate;
-                    break;
+                    if (clear == CollisionWorld.Tri.CLEAR) {
+                        far = candidate;
+                        break;
+                    }
+                    candidate = index + (candidate - index) / 2;
                 }
             }
             NavigationPath.Point selected = source.get(far);
@@ -385,7 +394,8 @@ final class NavigationGeometry {
     }
 
     static double arrivalRadius(TravelMode mode) {
-        return switch (mode) {
+        TravelMode effective = mode == null ? TravelMode.LAND : mode;
+        return switch (effective) {
             case LAND -> .9;
             case WATER -> 1.5;
             case AIR -> MobDriver.FLIGHT_WAYPOINT_RADIUS;
@@ -393,7 +403,7 @@ final class NavigationGeometry {
     }
 
     static double arrivalHoldRadius(TravelMode mode) {
-        return mode == TravelMode.LAND ? 0.3 : 0.5;
+        return mode == null || mode == TravelMode.LAND ? 0.3 : 0.5;
     }
 
     private static int floor(double value) {
