@@ -38,6 +38,7 @@ public final class CompanionPreview {
     public static void clear() {
         for (CompanionPreviewElement element : new ArrayList<>(ELEMENTS)) element.release();
         ELEMENTS.clear();
+        PreviewAppearance.clear();
         pets = Map.of();
         version++;
     }

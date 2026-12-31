@@ -2,6 +2,7 @@ package com.kltyton.companioncall.mixin.entity;
 
 import com.kltyton.companioncall.entity.ownership.ManualOwnership;
 import com.kltyton.companioncall.entity.ownership.ManualOwnershipCarrier;
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import java.util.UUID;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.syncher.EntityDataAccessor;
@@ -24,9 +25,12 @@ public abstract class ManualOwnershipMixin implements ManualOwnershipCarrier {
     @Unique private String companionCall$ownerText;
     @Unique private UUID companionCall$owner;
 
-    @Inject(method = "<init>", at = @At("TAIL"))
-    private void companionCall$defineOwner(CallbackInfo callback) {
-        ((Entity) (Object) this).getEntityData().define(companionCall$OWNER, "");
+    // Entity.setPos can dispatch to hanging entities before the base constructor returns.
+    @ModifyExpressionValue(method = "<init>", at = @At(value = "NEW",
+            target = "net/minecraft/network/syncher/SynchedEntityData"))
+    private SynchedEntityData companionCall$defineOwner(SynchedEntityData data) {
+        data.define(companionCall$OWNER, "");
+        return data;
     }
 
     @Override public UUID companionCall$manualOwner() {

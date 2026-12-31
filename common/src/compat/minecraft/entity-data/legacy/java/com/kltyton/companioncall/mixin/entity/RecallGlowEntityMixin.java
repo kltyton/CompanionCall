@@ -2,6 +2,7 @@ package com.kltyton.companioncall.mixin.entity;
 
 import com.kltyton.companioncall.entity.glow.RecallGlow;
 import com.kltyton.companioncall.entity.glow.RecallGlowCarrier;
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
@@ -19,9 +20,12 @@ public abstract class RecallGlowEntityMixin implements RecallGlowCarrier {
     @Unique private static final EntityDataAccessor<Integer> companionCall$RECALL_COLOR =
             SynchedEntityData.defineId(Entity.class, EntityDataSerializers.INT);
 
-    @Inject(method = "<init>", at = @At("TAIL"))
-    private void companionCall$defineRecallColor(CallbackInfo callback) {
-        ((Entity) (Object) this).getEntityData().define(companionCall$RECALL_COLOR, RecallGlow.NONE);
+    // Entity.setPos can dispatch to hanging entities before the base constructor returns.
+    @ModifyExpressionValue(method = "<init>", at = @At(value = "NEW",
+            target = "net/minecraft/network/syncher/SynchedEntityData"))
+    private SynchedEntityData companionCall$defineRecallColor(SynchedEntityData data) {
+        data.define(companionCall$RECALL_COLOR, RecallGlow.NONE);
+        return data;
     }
 
     @Override public int companionCall$recallColor() {

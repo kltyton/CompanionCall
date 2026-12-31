@@ -15,11 +15,12 @@ import net.minecraft.world.level.storage.TagValueInput;
 final class PreviewEntityLoader {
     private PreviewEntityLoader() {}
 
+    static CompoundTag parse(String appearance) throws CommandSyntaxException {
+        return TagParser.parseCompoundFully(appearance);
+    }
+
     static Entity create(String typeId, String appearance, Level level) throws CommandSyntaxException {
-        CompoundTag tag = TagParser.parseCompoundFully(appearance);
-        for (String key : new String[]{"id", "UUID", "UUIDMost", "UUIDLeast", "Pos", "Motion", "Rotation",
-                "Passengers", "RootVehicle", "Dimension", "PortalCooldown", "FallDistance", "Fire", "Air",
-                "OnGround", "HurtTime", "HurtByTimestamp", "DeathTime", "Invulnerable"}) tag.remove(key);
+        CompoundTag tag = PreviewAppearance.load(appearance);
         EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getOptional(Identifier.tryParse(typeId))
                 .orElseThrow(() -> new IllegalArgumentException("Missing companion entity type: " + typeId));
         return EntityType.create(type, TagValueInput.create(ProblemReporter.DISCARDING, level.registryAccess(), tag),

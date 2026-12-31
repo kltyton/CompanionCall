@@ -1,6 +1,6 @@
 # 呼朋唤友
 
-![呼朋唤友图标](docs/publishing/artwork/companion-call-icon-400.png)
+![呼朋唤友图标](docs/images/companion-call-icon-400.png)
 
 [English](README.md)
 

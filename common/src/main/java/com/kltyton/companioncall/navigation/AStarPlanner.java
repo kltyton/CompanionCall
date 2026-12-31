@@ -243,14 +243,18 @@ final class AStarPlanner {
                     double dy = target.y - current.feet.y;
                     NavigationPath.Kind kind = kindFor(dy);
                     if (kind == null) continue;
+                    // A dominated edge cannot improve this route, even if the sweep is clear.
+                    Key key = new Key(target, TravelMode.LAND);
+                    double score = current.g + cost(current.feet, target, kind);
+                    Double previous = bestG.get(key);
+                    if (previous != null && previous <= score + EPS) continue;
                     CollisionWorld.Tri clear = edgeClear(current.feet, target, kind);
                     if (clear == CollisionWorld.Tri.UNKNOWN) {
                         noteUnknown(current, target);
                         continue;
                     }
                     if (clear != CollisionWorld.Tri.CLEAR) continue;
-                    if (add(current, target, kind, TravelMode.LAND,
-                            cost(current.feet, target, kind))) {
+                    if (enqueue(current, target, kind, TravelMode.LAND, key, score, previous)) {
                         added = true;
                     }
                 }
@@ -476,6 +480,11 @@ final class AStarPlanner {
         double score = parent.g + cost;
         Double existing = bestG.get(key);
         if (existing != null && existing <= score + EPS) return false;
+        return enqueue(parent, feet, kind, mode, key, score, existing);
+    }
+
+    private boolean enqueue(Node parent, Vec3 feet, NavigationPath.Kind kind, TravelMode mode,
+                            Key key, double score, Double existing) {
         if (existing == null && bestG.size() >= nodeLimit) {
             limitHit = true;
             return false;

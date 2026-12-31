@@ -1,6 +1,6 @@
 # Companion Call
 
-![Companion Call icon](docs/publishing/artwork/companion-call-icon-400.png)
+![Companion Call icon](docs/images/companion-call-icon-400.png)
 
 Call your companions and mounts to your side, choose between them in a card interface, and keep their status close at hand.
 

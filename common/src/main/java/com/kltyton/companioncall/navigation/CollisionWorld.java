@@ -1,5 +1,6 @@
 package com.kltyton.companioncall.navigation;
 
+import com.kltyton.companioncall.platform.NativeVersion;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -101,6 +102,8 @@ final class CollisionWorld {
     private record BodyKey(long x, long y, long z, double minX, double minY,
                            double minZ, double maxX, double maxY, double maxZ) {}
 
+    private record CenterKey(int x, int z, double feetY, NavigationProfile profile) {}
+
     private record StandKey(long x, long z, long nearY, double minX, double minY,
                             double minZ, double maxX, double maxY, double maxZ,
                             double maxUpStep, double maxJumpHeight, double maxDropHeight,
@@ -121,6 +124,7 @@ final class CollisionWorld {
     private final Map<GroundProbe, GroundResult> groundDestinations = new HashMap<>();
     private final Map<BodyKey, Tri> bodyClearCache = new HashMap<>();
     private final Map<StandKey, StandResult> standCache = new HashMap<>();
+    private final Map<CenterKey, CenterResult> centerCache = new HashMap<>();
     private Entity approachObstacle;
 
     CollisionWorld(ServerLevel level, Entity entity) {
@@ -128,7 +132,7 @@ final class CollisionWorld {
         this.level = level;
         this.context = CollisionContext.of(entity);
         this.fireImmune = entity.fireImmune();
-        this.minY = com.kltyton.companioncall.platform.NativeVersion.minY(level);
+        this.minY = NativeVersion.minY(level);
         this.maxYExclusive = this.minY + level.getHeight();
     }
 
@@ -137,6 +141,7 @@ final class CollisionWorld {
         groundDestinations.clear();
         bodyClearCache.clear();
         standCache.clear();
+        centerCache.clear();
     }
 
     void approachObstacle(Entity obstacle) {
@@ -144,6 +149,7 @@ final class CollisionWorld {
             approachObstacle = obstacle;
             bodyClearCache.clear();
             standCache.clear();
+            centerCache.clear();
             groundDestinations.clear();
         }
     }
@@ -527,6 +533,17 @@ final class CollisionWorld {
 
     CenterResult horizontalCandidates(int blockX, int blockZ, double feetY,
                                       NavigationProfile profile) {
+        requireServerThread();
+        CenterKey key = new CenterKey(blockX, blockZ, feetY, profile);
+        CenterResult cached = centerCache.get(key);
+        if (cached != null) return cached;
+        CenterResult result = computeHorizontalCandidates(blockX, blockZ, feetY, profile);
+        centerCache.put(key, result);
+        return result;
+    }
+
+    private CenterResult computeHorizontalCandidates(int blockX, int blockZ, double feetY,
+                                                     NavigationProfile profile) {
         double xc = blockX + 0.5;
         double zc = blockZ + 0.5;
         List<Vec3> centers = new ArrayList<>();
@@ -539,7 +556,7 @@ final class CollisionWorld {
                 blockZ + profile.localMinZ() - 0.01, blockX + 1.0 + profile.localMaxX() + 0.01,
                 y1, blockZ + 1.0 + profile.localMaxZ() + 0.01);
         BoxSet set = collisionBoxes(query);
-        if (set.status != Tri.CLEAR) return new CenterResult(set.status, centers);
+        if (set.status != Tri.CLEAR || set.boxes.isEmpty()) return new CenterResult(set.status, centers);
         List<Double> xGaps = freeGaps(set.boxes, true, zc, profile, blockX, blockX + 1.0);
         List<Double> zGaps = freeGaps(set.boxes, false, xc, profile, blockZ, blockZ + 1.0);
         for (double x : xGaps) addCenter(centers, new Vec3(x, feetY, zc));

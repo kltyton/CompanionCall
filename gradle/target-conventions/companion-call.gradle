@@ -7,10 +7,11 @@ def shared = project(':common')
 def projectRoot = file('../..')
 def kuiMinecraft = minecraft_version.startsWith('26.1') ? '26.1' : minecraft_version
 def kuiTarget = "${loader}-${kuiMinecraft}"
-def kuiVersion = (minecraft_version.startsWith('26.') && findProperty('kui_version_26') ? findProperty('kui_version_26') : kui_version).toString()
+def kuiVersion = kui_version.toString()
 def kuiMinimum = kui_min_version.toString()
 def kuiModule = "io.github.kltyton.kltytonui:KltytonUI-${kuiTarget}:${kuiVersion}"
-def extrasVersion = '0.4.1'
+def extrasVersion = '0.5.5'
+def extrasMinimum = '0.4.1'
 def refmapName = "${mod_id}.refmap.json"
 def mappedMixin = loader == 'forge' || (loader == 'fabric' && (java_version as int) < 25)
 
@@ -40,7 +41,7 @@ if (loader == 'neoforge' && minecraft_version == '26.2') {
             filter { includeGroup 'com.geckolib' }
         }
     }
-    dependencies.add('compileOnly', 'com.geckolib:geckolib-neoforge-26.2:5.5.3')
+    dependencies.add('compileOnly', 'com.geckolib:geckolib-neoforge-26.2:5.5.8')
 }
 
 if (loader == 'fabric') {
@@ -62,7 +63,7 @@ if (loader == 'fabric') {
     if (loader == 'forge') {
         dependencies {
             jarJar(implementation("io.github.llamalad7:mixinextras-forge:${extrasVersion}")) {
-                version { strictly "[${extrasVersion},)"; prefer extrasVersion }
+                version { strictly "[${extrasMinimum},)"; prefer extrasVersion }
             }
             annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
         }

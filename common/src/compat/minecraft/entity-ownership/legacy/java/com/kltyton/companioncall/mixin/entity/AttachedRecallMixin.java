@@ -14,7 +14,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 
 /** Gives bound hanging entities self motion while preserving damage and external forces. */
-@Mixin(HangingEntity.class)
+@Mixin(value = HangingEntity.class, priority = 1001)
 public abstract class AttachedRecallMixin extends Entity {
     protected AttachedRecallMixin(EntityType<?> type, Level level) { super(type, level); }
 
@@ -34,7 +34,9 @@ public abstract class AttachedRecallMixin extends Entity {
         }
     }
 
-    @WrapOperation(method = "tick", at = @At(value = "INVOKE",
+    // Sodium Dynamic Lights can replace tick at priority 1000 and omit the support check.
+    // Wrap the actual check when present, without replacing the other mod's tick.
+    @WrapOperation(method = "tick", require = 0, at = @At(value = "INVOKE",
             target = "Lnet/minecraft/world/entity/decoration/HangingEntity;survives()Z"))
     private boolean companionCall$recallSupport(HangingEntity entity, Operation<Boolean> original) {
         boolean attached = original.call(entity);

@@ -1,30 +1,86 @@
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+
+// The unsigned Windows helper distributed with KltytonUI 1.3.2.4 contains six absolute
+// diagnostic paths. Only edit this audited binary, keeping filenames and offsets intact.
+def publicWebView = { byte[] payload ->
+    def hash = MessageDigest.getInstance('SHA-256').digest(payload).encodeHex().toString()
+    if (hash != 'e23404edb76e34e1c587f15ee70d1ea02b774dce8ced99c5a0aa9ca0eaa44ade') {
+        throw new GradleException('Review the new KltytonUI WebView binary before packaging')
+    }
+    def text = new String(payload, StandardCharsets.ISO_8859_1)
+    def paths = text =~ /[A-Za-z]:[\\\/][\x20-\x7e]+[\\\/]([\w.]+\.(?:h|cpp))\x00/
+    int count = 0
+    while (paths.find()) {
+        Arrays.fill(payload, paths.start(), paths.start(1) - 1, (byte) 95)
+        count++
+    }
+    if (count != 6) throw new GradleException("Unexpected WebView diagnostic path count: ${count}")
+    return payload
+}
+
+def publicDependency = { InputStream source, boolean webView ->
+    def bytes = new ByteArrayOutputStream()
+    new ZipInputStream(source).withCloseable { input ->
+        new ZipOutputStream(bytes).withCloseable { output ->
+            output.setLevel(Deflater.BEST_COMPRESSION)
+            for (ZipEntry entry = input.nextEntry; entry != null; entry = input.nextEntry) {
+                if (entry.name ==~ /(?i)META-INF\/[^\/]+\.(SF|RSA|EC|DSA)/) {
+                    throw new GradleException('Cannot repack a signed dependency')
+                }
+                // Forge Config API Port ships its data generator's pack.mcmeta cache on 26.x.
+                if (!webView && entry.name.startsWith('.cache/')) continue
+                def copy = new ZipEntry(entry.name)
+                copy.time = entry.time
+                output.putNextEntry(copy)
+                if (webView && entry.name == 'assets/kltytonui/native/windows-x64/kltytonui_webview.dll') {
+                    output.write(publicWebView(input.readAllBytes()))
+                } else {
+                    input.transferTo(output)
+                }
+                output.closeEntry()
+            }
+        }
+    }
+    return bytes.toByteArray()
+}
 
 def compressArchive = { File artifact ->
     def directory = new File(System.getProperty('java.io.tmpdir'), "archives/${base.archivesName.get()}")
     directory.mkdirs()
     def compressed = new File(directory, "${artifact.name}.compressed")
     long originalBytes = artifact.length()
+    boolean repacked = false
     try {
         new ZipFile(artifact).withCloseable { source ->
             new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(compressed))).withCloseable { output ->
                 output.setLevel(Deflater.BEST_COMPRESSION)
                 source.entries().toList().each { entry ->
-                    def copy = new ZipEntry(entry)
-                    copy.setMethod(ZipEntry.DEFLATED)
-                    copy.setCompressedSize(-1)
+                    def copy = new ZipEntry(entry.name)
+                    copy.time = entry.time
                     output.putNextEntry(copy)
-                    if (!entry.isDirectory()) source.getInputStream(entry).withCloseable { it.transferTo(output) }
+                    if (!entry.isDirectory()) source.getInputStream(entry).withCloseable { input ->
+                        boolean webView = entry.name.contains('/KltytonUI-')
+                        boolean configPort = entry.name.contains('/forgeconfigapiport-fabric-26.')
+                        if ((webView || configPort) && entry.name.endsWith('.jar')) {
+                            output.write(publicDependency(input, webView))
+                            repacked = true
+                        } else {
+                            input.transferTo(output)
+                        }
+                    }
                     output.closeEntry()
                 }
             }
         }
-        if (compressed.length() < originalBytes) {
+        if (repacked || compressed.length() < originalBytes) {
             Files.move(compressed.toPath(), artifact.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
         logger.lifecycle("Distribution compression ${artifact.name}: ${originalBytes} -> ${artifact.length()} bytes")

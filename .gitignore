@@ -16,3 +16,5 @@ __pycache__/
 .env.*
 *.local.json
 targets/*/libs/*.jar
+libs/kltytonui/*/*.jar
+docs/publishing/

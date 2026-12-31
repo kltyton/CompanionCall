@@ -311,16 +311,19 @@ final class NavigationGeometry {
                     }
                     maxFlat = k;
                 }
-                int candidate = maxFlat;
-                while (candidate > index + 1) {
+                // Probe the full run first. Refine a blocked shortcut toward the last
+                // visible corner instead of stopping at the first clear half-distance.
+                int upper = maxFlat;
+                int candidate = upper;
+                while (upper > far) {
                     Vec3 to = source.get(candidate).feet();
                     if (world.segmentClear(from, to, profile) == CollisionWorld.Tri.CLEAR
-                            && world.groundedSegmentResult(from, to, profile)
-                            == CollisionWorld.Tri.CLEAR) {
+                            && world.groundedSegmentResult(from, to, profile) == CollisionWorld.Tri.CLEAR) {
                         far = candidate;
-                        break;
+                    } else {
+                        upper = candidate - 1;
                     }
-                    candidate = index + (candidate - index) / 2;
+                    candidate = (far + upper + 1) >>> 1;
                 }
             }
             NavigationPath.Point selected = source.get(far);
